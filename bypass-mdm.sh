@@ -1,11 +1,28 @@
 #!/bin/bash
 
+# Never let a request for help or a check start the legacy installer's menu.
+if [ "$#" -ne 0 ] || [ "$EUID" -ne 0 ] || [ ! -t 0 ] || [ -d /System/Volumes/Data/Users ]; then
+    echo "Legacy setup script. For an existing Mac, use check-update.sh in normal macOS." >&2
+    exit 1
+fi
+
+# Keep the legacy script standalone, but refuse ambiguous hard-coded targets.
+mounted_group() {
+    local path="$1" plist mount group
+    [ -d "$path" ] || return 1
+    [ ! -L "$path" ] || return 1
+    plist=$(diskutil info -plist "$path" 2>/dev/null) || return 1
+    mount=$(plutil -extract MountPoint raw -expect string - 2>/dev/null <<< "$plist") || return 1
+    [ "$mount" = "$path" ] || return 1
+    group=$(plutil -extract APFSVolumeGroupID raw -expect string - 2>/dev/null <<< "$plist") || return 1
+    [[ $group =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]] || return 1
+    printf '%s\n' "$group"
+}
+
 # Define color codes
 RED='\033[1;31m'
 GRN='\033[1;32m'
-BLU='\033[1;34m'
 YEL='\033[1;33m'
-PUR='\033[1;35m'
 CYAN='\033[1;36m'
 NC='\033[0m'
 
@@ -21,22 +38,41 @@ select opt in "${options[@]}"; do
         "Bypass MDM from Recovery")
             # Bypass MDM from Recovery
             echo -e "${YEL}Bypass MDM from Recovery"
-            if [ -d "/Volumes/Macintosh HD - Data" ]; then
-                diskutil rename "Macintosh HD - Data" "Data"
+            if [ -d "/Volumes/Macintosh HD - Data" ] || [ ! -d /Volumes/Data/Users ] || [ -L /Volumes/Data/Users ] ||
+                [ -e /Volumes/Data/private/var/db/.AppleSetupDone ]; then
+                echo "Refusing to rename a disk or change an existing installation." >&2
+                exit 1
             fi
 
             # Create Temporary User
             echo -e "${NC}Create a Temporary User"
-            read -p "Enter Temporary Fullname (Default is 'Apple'): " realName
+            IFS= read -r -p "Enter Temporary Fullname (Default is 'Apple'): " realName || exit 1
             realName="${realName:=Apple}"
-            read -p "Enter Temporary Username (Default is 'Apple'): " username
+            IFS= read -r -p "Enter Temporary Username (Default is 'Apple'): " username || exit 1
             username="${username:=Apple}"
-            read -p "Enter Temporary Password (Default is '1234'): " passw
-            passw="${passw:=1234}"
+            IFS= read -r -p "Type CONFIRM to modify Macintosh HD and Data: " response || exit 1
+            [ "$response" = CONFIRM ] || exit 1
+            if ! system_group=$(mounted_group "/Volumes/Macintosh HD") ||
+                ! data_group=$(mounted_group /Volumes/Data) || [ "$system_group" != "$data_group" ]; then
+                echo "Cannot verify the APFS volume pair. No changes made." >&2
+                exit 1
+            fi
 
             # Create User
             dscl_path='/Volumes/Data/private/var/db/dslocal/nodes/Default'
-            echo -e "${GREEN}Creating Temporary User"
+            if ! [[ "$username" =~ ^[a-zA-Z_][a-zA-Z0-9_-]{0,30}$ ]] ||
+                [ -e "/Volumes/Data/Users/$username" ] || [ -L "/Volumes/Data/Users/$username" ]; then
+                echo "Invalid name or existing home directory." >&2
+                exit 1
+            fi
+            records=$(dscl -f "$dscl_path" localhost -list /Local/Default/Users UniqueID) || exit 1
+            LC_ALL=C awk -v name="$username" '
+                NF != 2 || $2 !~ /^-?[0-9]+$/ || $2 >= 500 || tolower($1) == tolower(name) { bad=1 }
+                $1 == "root" && $2 == 0 { root=1 }
+                END { exit (bad || !root) }
+            ' <<< "$records" || { echo "Existing account or unverifiable user IDs." >&2; exit 1; }
+            echo -e "${GRN}Creating Temporary User"
+            trap 'echo "Account setup failed. A partial account may remain." >&2; exit 1' ERR
             dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username"
             dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UserShell "/bin/zsh"
             dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" RealName "$realName"
@@ -44,8 +80,9 @@ select opt in "${options[@]}"; do
             dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" PrimaryGroupID "20"
             mkdir "/Volumes/Data/Users/$username"
             dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" NFSHomeDirectory "/Users/$username"
-            dscl -f "$dscl_path" localhost -passwd "/Local/Default/Users/$username" "$passw"
-            dscl -f "$dscl_path" localhost -append "/Local/Default/Groups/admin" GroupMembership $username
+            dscl -f "$dscl_path" localhost -passwd "/Local/Default/Users/$username"
+            dscl -f "$dscl_path" localhost -append "/Local/Default/Groups/admin" GroupMembership "$username"
+            trap - ERR
 
             # Block MDM domains
             echo "0.0.0.0 deviceenrollment.apple.com" >>/Volumes/Macintosh\ HD/etc/hosts

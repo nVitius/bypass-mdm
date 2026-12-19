@@ -5,7 +5,6 @@ RED='\033[1;31m'
 GRN='\033[1;32m'
 BLU='\033[1;34m'
 YEL='\033[1;33m'
-PUR='\033[1;35m'
 CYAN='\033[1;36m'
 NC='\033[0m'
 
@@ -15,19 +14,23 @@ error_exit() {
 	exit 1
 }
 
+account_error() {
+	error_exit "$1. Setup stopped. A partial account may remain."
+}
+
 # Warning function
 warn() {
-	echo -e "${YEL}WARNING: $1${NC}"
+	echo -e "${YEL}WARNING: $1${NC}" >&2
 }
 
 # Success function
 success() {
-	echo -e "${GRN}✓ $1${NC}"
+	echo -e "${GRN}✓ $1${NC}" >&2
 }
 
 # Info function
 info() {
-	echo -e "${BLU}ℹ $1${NC}"
+	echo -e "${BLU}ℹ $1${NC}" >&2
 }
 
 # Validation function for username
@@ -61,53 +64,51 @@ validate_username() {
 	return 0
 }
 
-# Validation function for password
-validate_password() {
-	local password="$1"
-
-	# Check if password is empty
-	if [ -z "$password" ]; then
-		echo "Password cannot be empty"
-		return 1
-	fi
-
-	# Check minimum length (macOS allows any length, but recommend 4+)
-	if [ ${#password} -lt 4 ]; then
-		echo "Password too short (minimum 4 characters recommended)"
-		return 1
-	fi
-
-	return 0
+# Adapted from PR #174. Do not accept two mounted volumes just because their
+# names look related. Read the mount point and group from the same snapshot.
+mounted_group() {
+	local path="$1" plist mount group
+	[ -d "$path" ] || return 1
+	[ ! -L "$path" ] || return 1
+	plist=$(diskutil info -plist "$path" 2>/dev/null) || return 1
+	mount=$(plutil -extract MountPoint raw -expect string - 2>/dev/null <<< "$plist") || return 1
+	[ "$mount" = "$path" ] || return 1
+	group=$(plutil -extract APFSVolumeGroupID raw -expect string - 2>/dev/null <<< "$plist") || return 1
+	[[ $group =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]] || return 1
+	printf '%s\n' "$group"
 }
 
-# Check if user already exists
-check_user_exists() {
-	local dscl_path="$1"
-	local username="$2"
-
-	if dscl -f "$dscl_path" localhost -read "/Local/Default/Users/$username" 2>/dev/null; then
-		return 0 # User exists
-	else
-		return 1 # User doesn't exist
+validate_target_volumes() {
+	local system_group_id data_group_id
+	[ "$system_path" != "$data_path" ] || error_exit "Expected two distinct volumes"
+	[ -d "$system_path/System/Library/CoreServices" ] || error_exit "Missing macOS system files"
+	[ -d "$dscl_path" ] || error_exit "Account database unavailable. The Data volume may be locked."
+	system_group_id=$(mounted_group "$system_path") || error_exit "Cannot verify the mounted System volume"
+	data_group_id=$(mounted_group "$data_path") || error_exit "Cannot verify the mounted Data volume"
+	if [ "$system_group_id" != "$data_group_id" ]; then
+		error_exit "Selected System and Data volumes are not in the same APFS volume group"
 	fi
+	if [ -n "$target_volume_group_id" ] && [ "$target_volume_group_id" != "$system_group_id" ]; then
+		error_exit "The selected APFS volume group changed while the script was running"
+	fi
+	target_volume_group_id="$system_group_id"
 }
 
-# Find available UID
-find_available_uid() {
-	local dscl_path="$1"
-	local uid=501
-
-	# Check UIDs from 501-599
-	while [ $uid -lt 600 ]; do
-		if ! dscl -f "$dscl_path" localhost -search /Local/Default/Users UniqueID $uid 2>/dev/null | grep -q "UniqueID"; then
-			echo $uid
-			return 0
-		fi
-		uid=$((uid + 1))
-	done
-
-	echo "501" # Default fallback
-	return 1
+# A failed directory query is not evidence that a username or UID is free.
+# Refuse configured installations and collisions, including orphaned homes.
+require_fresh_install() {
+	local name="$1" records home="$data_path/Users/$1"
+	if [ -e "$data_path/private/var/db/.AppleSetupDone" ] || [ -L "$data_path/Users" ] ||
+		[ -e "$home" ] || [ -L "$home" ]; then
+		error_exit "Existing installation or home directory. No changes made."
+	fi
+	records=$(dscl -f "$dscl_path" localhost -list /Local/Default/Users UniqueID 2>/dev/null) ||
+		error_exit "Cannot check existing accounts. No changes made."
+	LC_ALL=C awk -v name="$name" '
+		NF != 2 || $2 !~ /^-?[0-9]+$/ || $2 >= 500 || tolower($1) == tolower(name) { bad=1 }
+		$1 == "root" && $2 == 0 { root=1 }
+		END { exit (bad || !root) }
+	' <<< "$records" || error_exit "Existing account or unverifiable user IDs. No changes made."
 }
 
 # Function to detect system volumes with multiple fallback strategies
@@ -170,13 +171,25 @@ detect_volumes() {
 		error_exit "Could not detect data volume. Please ensure you're running this in Recovery mode with a macOS installation present."
 	fi
 
-	echo "$system_vol|$data_vol"
+	case "$system_vol$data_vol" in
+		*'|'*|*[[:cntrl:]]*) error_exit "Unsupported volume name" ;;
+	esac
+	printf '%s|%s\n' "$system_vol" "$data_vol"
 }
 
+# Allow the validation functions to be tested without starting the menu.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+	return 0
+fi
+
+if [ "$#" -ne 0 ] || [ "$EUID" -ne 0 ] || [ ! -t 0 ] || [ -d /System/Volumes/Data/Users ]; then
+	error_exit "This setup script is not an update tool. Run check-update.sh in normal macOS."
+fi
+
 # Detect volumes at startup
-volume_info=$(detect_volumes)
-system_volume=$(echo "$volume_info" | cut -d'|' -f1)
-data_volume=$(echo "$volume_info" | cut -d'|' -f2)
+volume_info=$(detect_volumes) || exit 1
+IFS='|' read -r system_volume data_volume <<< "$volume_info"
+target_volume_group_id=""
 
 # Display header
 echo ""
@@ -200,143 +213,54 @@ select opt in "${options[@]}"; do
 		echo -e "${YEL}═══════════════════════════════════════${NC}"
 		echo ""
 
-		# Normalize data volume name if needed
-		if [ "$data_volume" != "Data" ]; then
-			info "Renaming data volume to 'Data' for consistency..."
-			if diskutil rename "$data_volume" "Data" 2>/dev/null; then
-				success "Data volume renamed successfully"
-				data_volume="Data"
-			else
-				warn "Could not rename data volume, continuing with: $data_volume"
-			fi
-		fi
-
-		# Validate critical paths
-		info "Validating system paths..."
-
 		system_path="/Volumes/$system_volume"
 		data_path="/Volumes/$data_volume"
-
-		if [ ! -d "$system_path" ]; then
-			error_exit "System volume path does not exist: $system_path"
-		fi
-
-		if [ ! -d "$data_path" ]; then
-			error_exit "Data volume path does not exist: $data_path"
-		fi
-
 		dscl_path="$data_path/private/var/db/dslocal/nodes/Default"
-		if [ ! -d "$dscl_path" ]; then
-			error_exit "Directory Services path does not exist: $dscl_path"
+		validate_target_volumes
+
+		IFS= read -r -p "Temporary account name: " username || error_exit "Cancelled"
+		if ! validation_msg=$(validate_username "$username"); then
+			error_exit "$validation_msg"
 		fi
+		require_fresh_install "$username"
+		IFS= read -r -p "Full name: " realName || error_exit "Cancelled"
+		realName="${realName:-$username}"
+		user_home="$data_path/Users/$username"
+		available_uid=501
 
-		success "All system paths validated"
-		echo ""
+		printf 'System: %s\nData: %s\nNew administrator: %s\n' "$system_path" "$data_path" "$username"
+		warn "This will change local accounts, network settings and setup files. It cannot release a device from Apple Business."
+		IFS= read -r -p "Type CONFIRM to modify this installation: " response || error_exit "Cancelled"
+		[ "$response" = CONFIRM ] || error_exit "Cancelled. No changes made."
 
-		# Create Temporary User
-		echo -e "${CYAN}Creating Temporary Admin User${NC}"
-		echo -e "${NC}Press Enter to use defaults (recommended)${NC}"
-
-		# Get and validate real name
-		read -p "Enter Temporary Fullname (Default is 'Apple'): " realName
-		realName="${realName:=Apple}"
-
-		# Get and validate username
-		while true; do
-			read -p "Enter Temporary Username (Default is 'Apple'): " username
-			username="${username:=Apple}"
-
-			if validation_msg=$(validate_username "$username"); then
-				break
-			else
-				warn "$validation_msg"
-				echo -e "${YEL}Please try again or press Ctrl+C to exit${NC}"
-			fi
-		done
-
-		# Check if user already exists
-		if check_user_exists "$dscl_path" "$username"; then
-			warn "User '$username' already exists in the system"
-			read -p "Do you want to use a different username? (y/n): " response
-			if [[ "$response" =~ ^[Yy]$ ]]; then
-				while true; do
-					read -p "Enter a different username: " username
-					if [ -z "$username" ]; then
-						warn "Username cannot be empty"
-						continue
-					fi
-					if validation_msg=$(validate_username "$username"); then
-						if ! check_user_exists "$dscl_path" "$username"; then
-							break
-						else
-							warn "User '$username' also exists. Try another name."
-						fi
-					else
-						warn "$validation_msg"
-					fi
-				done
-			else
-				warn "Continuing with existing user '$username' (may cause conflicts)"
-			fi
-		fi
-
-		# Get and validate password
-		while true; do
-			read -p "Enter Temporary Password (Default is '1234'): " passw
-			passw="${passw:=1234}"
-
-			if validation_msg=$(validate_password "$passw"); then
-				break
-			else
-				warn "$validation_msg"
-				echo -e "${YEL}Please try again or press Ctrl+C to exit${NC}"
-			fi
-		done
-
-		echo ""
-
-		# Find available UID
-		info "Checking for available UID..."
-		available_uid=$(find_available_uid "$dscl_path")
-		if [ $? -eq 0 ] && [ "$available_uid" != "501" ]; then
-			info "UID 501 is in use, using UID $available_uid instead"
-		else
-			available_uid="501"
-		fi
-		success "Using UID: $available_uid"
-		echo ""
+		# Recheck both the mount identity and account state immediately before writes.
+		validate_target_volumes
+		require_fresh_install "$username"
 
 		# Create User with error handling
 		info "Creating user account: $username"
 
 		if ! dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" 2>/dev/null; then
-			error_exit "Failed to create user account"
+			account_error "Failed to create user account"
 		fi
 
-		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UserShell "/bin/zsh" || warn "Failed to set user shell"
-		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" RealName "$realName" || warn "Failed to set real name"
-		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UniqueID "$available_uid" || warn "Failed to set UID"
-		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" PrimaryGroupID "20" || warn "Failed to set GID"
+		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UserShell "/bin/zsh" || account_error "Failed to set user shell"
+		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" RealName "$realName" || account_error "Failed to set real name"
+		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" UniqueID "$available_uid" || account_error "Failed to set UID"
+		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" PrimaryGroupID "20" || account_error "Failed to set GID"
 
-		user_home="$data_path/Users/$username"
-		if [ ! -d "$user_home" ]; then
-			if mkdir -p "$user_home" 2>/dev/null; then
-				success "Created user home directory"
-			else
-				error_exit "Failed to create user home directory: $user_home"
-			fi
-		else
-			warn "User home directory already exists: $user_home"
-		fi
+		mkdir "$user_home" || account_error "Could not create a new home directory"
 
-		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" NFSHomeDirectory "/Users/$username" || warn "Failed to set home directory"
+		dscl -f "$dscl_path" localhost -create "/Local/Default/Users/$username" NFSHomeDirectory "/Users/$username" || account_error "Failed to set home directory"
 
-		if ! dscl -f "$dscl_path" localhost -passwd "/Local/Default/Users/$username" "$passw" 2>/dev/null; then
-			error_exit "Failed to set user password"
+		# Let Directory Services prompt. Never store, print or pass a password in argv.
+		info "Choose a unique temporary password at the Directory Services prompt."
+		if ! dscl -f "$dscl_path" localhost -passwd "/Local/Default/Users/$username"; then
+			account_error "Failed to set user password"
 		fi
 
 		if ! dscl -f "$dscl_path" localhost -append "/Local/Default/Groups/admin" GroupMembership "$username" 2>/dev/null; then
-			error_exit "Failed to add user to admin group"
+			account_error "Failed to add user to admin group"
 		fi
 
 		success "User account created successfully"
@@ -386,13 +310,13 @@ select opt in "${options[@]}"; do
 
 		echo ""
 		echo -e "${GRN}╔═══════════════════════════════════════════════╗${NC}"
-		echo -e "${GRN}║       MDM Bypass Completed Successfully!     ║${NC}"
+		echo -e "${YEL}║     Finished. Review any warnings above.     ║${NC}"
 		echo -e "${GRN}╚═══════════════════════════════════════════════╝${NC}"
 		echo ""
 		echo -e "${CYAN}Next steps:${NC}"
 		echo -e "  1. Close this terminal window"
 		echo -e "  2. Reboot your Mac"
-		echo -e "  3. Login with username: ${YEL}$username${NC} and password: ${YEL}$passw${NC}"
+		echo "  3. Use the password you set for $username."
 		echo ""
 		break
 		;;
