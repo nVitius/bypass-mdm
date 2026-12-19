@@ -1,207 +1,43 @@
-# Bypass MDM for macOS 💻
+# Before updating a Mac with a management history
 
-![mdm-screen](https://raw.githubusercontent.com/assafdori/bypass-mdm/main/mdm-screen.png)
+If the Mac already starts and you can sign in, use **[check-update.sh](check-update.sh)**. It reports local status without changing the Mac. Neither setup script is an updater. Running setup again can change accounts and files on disk.
 
-A script to bypass Mobile Device Management (MDM) enrollment during macOS setup.
+## Check the running Mac
 
-## 🚨 Update: February 3, 2026
-
-**Version 2 Now Available!** Due to the high number of requests and repreated issues reported, I've released a new version of the script with significant improvements:
-
-### What's New in v2:
-
-- **Automatic Volume Detection** - No longer requires specific volume names like "Macintosh HD"
-- **Comprehensive Error Handling** - Clear error messages and validation at every step
-- **Input Validation** - Validates usernames and passwords to prevent common mistakes
-- **UID Conflict Detection** - Automatically finds available UIDs to avoid conflicts
-- **Better User Experience** - Color-coded output, progress indicators, and helpful feedback
-
-The instructions below use **v2 by default** (recommended). If you experience issues, you can still use the original version by replacing `bypass-mdm-v2.sh` with `bypass-mdm.sh` in the commands.
-
----
-
-## ✨ Features
-
-- **🔍 Smart Volume Detection** - Automatically detects system and data volumes regardless of custom names
-- **✅ Input Validation** - Validates usernames and passwords to prevent common errors
-- **🛡️ Comprehensive Error Handling** - Clear error messages guide you through any issues
-- **🎯 UID Conflict Resolution** - Automatically finds available user IDs to avoid conflicts
-- **📊 Real-time Progress** - Color-coded status messages show exactly what's happening
-- **🔄 Duplicate Prevention** - Checks for existing entries to avoid duplicates
-
-## ⚠️ Prerequisites
-
-- **It is strongly recommended to erase the hard drive prior to starting**
-- **It is recommended to reinstall macOS using an external flash drive**
-- **English language recommended** (not required for v2, but recommended)
-
-## 📋 Installation & Usage
-
-### Step-by-Step Instructions
-
-Follow these steps to bypass MDM enrollment during a fresh macOS installation:
-
-> **Starting Point:** You've reached the MDM enrollment screen during macOS setup
-
-**1.** **Force Shutdown** - Long press the Power button to shut down your Mac
-
-**2.** **Boot into Recovery Mode:**
-
-- **Apple Silicon Mac**: Hold Power button until "Loading startup options" appears
-- **Intel-based Mac**: Hold <kbd>CMD</kbd> + <kbd>R</kbd> during boot
-
-**3.** **Connect to WiFi** to activate your Mac
-
-**4.** **Open Terminal** in Recovery Mode:
-
-- Click **Utilities** in the menu bar
-- Select **Terminal**
-
-**5.** **Run the bypass script** - Copy and paste this command into Terminal:
+Download [check-update.sh](https://github.com/nVitius/bypass-mdm/raw/refs/heads/main/check-update.sh) and review it. In a normal Terminal window, run the following command from the folder where you saved it.
 
 ```bash
-curl -L https://raw.githubusercontent.com/assafdori/bypass-mdm/main/bypass-mdm-v2.sh -o bypass-mdm.sh && chmod +x ./bypass-mdm.sh && ./bypass-mdm.sh
+/bin/bash ./check-update.sh
 ```
 
-**6.** **Volume Detection** - The script will automatically detect your volumes:
+No administrator privileges or passwords are needed. Add `--demo` to see a simulated report without querying the Mac. The script only uses tools included with macOS. It does not request enrollment, unlock disks, install updates, write a report file or send results to a server.
 
-- System Volume (e.g., "Macintosh HD", "MacOS", or your custom name)
-- Data Volume (e.g., "Data", "Macintosh HD - Data", or your custom name)
+| Report field | How to use it |
+| --- | --- |
+| macOS and chip family | Check [hardware compatibility](https://support.apple.com/en-us/127255). Software Update shows compatible releases. |
+| MDM enrollment | The locally reported management status. If it says Yes, review the installed profiles in [System Settings → General → Device Management](https://support.apple.com/guide/mac-help/mh35474/mac). |
+| Enrolled via DEP | Whether macOS reports enrollment through the Device Enrollment Program, now called Automated Device Enrollment. Even two No results cannot establish that an organization released the serial number. |
+| FileVault | If enabled, make sure you control a recovery method independent of any organization. The check cannot verify a recovery key. |
+| APFS volume group | Matched means the mounted System and Data volumes report the same group ID. It says nothing about management or disk health. For a mismatch, review the volumes in Disk Utility. |
 
-**7.** **Select Option 1** - "Bypass MDM from Recovery"
+**Unknown** means the information was unavailable or could not be interpreted. A completed report exits with status 0 even with unknown results. It never gives an all-clear to upgrade.
 
-**8.** **Create Temporary User** - Configure the admin account (or press Enter for defaults):
+## Protect access before an update
 
-- **Fullname**: Apple (default)
-- **Username**: Apple (default)
-- **Password**: 1234 (default)
+1. Make a [Time Machine backup](https://support.apple.com/en-us/104984) on storage you control. Test restoring a personal file and keep the backup password available away from the Mac.
+2. Review Users & Groups for a temporary administrator left by earlier setup. If it still uses a published default password, secure it. Verify your personal administrator and disk recovery access before removing accounts.
+3. Verify whether the Mac is still registered to an organization. A manually installed profile alone does not establish this. Apple documents [full-screen enrollment on macOS 14 and later](https://support.apple.com/guide/deployment/dep73069dd57/web) for registered Macs that missed enrollment during initial setup. No local check predicts whether an update will display a prompt.
+4. If the organization still has the Mac in Apple Business, request unenrollment without a wipe and confirmation of **Released** status. [Apple's release guide](https://support.apple.com/guide/business/axmec4d28461/web) describes the administrator action and the erase and restore step after release. Do not erase a working Mac to test its status. If you cannot reach an administrator, contact [Apple Business Support](https://support.apple.com/en-us/119895) or the original authorized reseller with proof of purchase. Keep the serial number private.
 
-> 💡 **Tip:** The script validates your input and will prompt you to retry if there are issues
+## About this fork
 
-**9.** **Wait for Completion** - You'll see progress messages:
+The [review of all 11 open pull requests](REVIEW.md) explains the selected safeguards and compatibility evidence. The legacy and v2 setup scripts still contain privileged, potentially destructive operations. They are retained for reference and are unsuitable for an existing installation. The read-only checker works on its own.
 
-- ✓ Validating system paths
-- ✓ Creating user account
-- ✓ Blocking MDM domains
-- ✓ Configuring MDM bypass settings
-
-**10.** **Reboot** - When you see "MDM Bypass Completed Successfully", close Terminal and reboot
-
----
-
-### 🔄 Post-Installation Steps
-
-**11.** **Login** with the temporary account:
-
-- Username: `Apple` (or your custom username)
-- Password: `1234` (or your custom password)
-
-**12.** **Skip Setup** - Skip all prompts (Apple ID, Siri, Touch ID, Location Services)
-
-**13.** **Create Real Account:**
-
-- Navigate to **System Settings > Users and Groups**
-- Create your actual Admin account with your preferred credentials
-
-**14.** **Switch Accounts** - Log out and sign in to your new account
-
-**15.** **Setup Properly** - Now configure Apple ID, Siri, Touch ID, etc.
-
-**16.** **Clean Up** - Delete the temporary Apple profile:
-
-- Go to **System Settings > Users and Groups**
-- Select the Apple profile and click the minus (−) button
-
-**17.** **🎉 Done!** You're MDM free!
-
----
-
-## 🔧 Troubleshooting
-
-### Volume Detection Issues
-
-**Problem:** Script fails to detect volumes
-
-**Solutions:**
-
-- Ensure you're in Recovery Mode (not booted into macOS normally)
-- Verify macOS is installed on your drive
-- Check your drive is visible in Disk Utility
-- Try the original version (legacy, hardcoded volume names):
+To run the tests as a regular user on macOS, use the following commands. They use simulated results and temporary directories. They never exercise the setup write path.
 
 ```bash
-curl -L https://raw.githubusercontent.com/assafdori/bypass-mdm/main/bypass-mdm.sh -o bypass-mdm.sh && chmod +x ./bypass-mdm.sh && ./bypass-mdm.sh
+/bin/bash tests/test-update-check.sh
+/bin/bash tests/test-setup-guards.sh
 ```
 
-### Permission Errors
-
-**Problem:** Permission denied errors
-
-**Solutions:**
-
-- Confirm you're running from Terminal in Recovery Mode
-- Recovery Mode automatically provides elevated privileges
-- Make sure the script is executable: `chmod +x bypass-mdm.sh`
-
-### Script Won't Execute
-
-**Problem:** Script doesn't run
-
-**Solutions:**
-
-```bash
-# Make sure it's executable
-chmod +x bypass-mdm.sh
-
-# Run it again
-./bypass-mdm.sh
-```
-
-### Invalid Username or Password
-
-**Problem:** Script rejects your username/password
-
-**Validation Rules:**
-
-- **Username:** Letters, numbers, underscore, hyphen only; must start with letter or underscore
-- **Password:** Minimum 4 characters
-- Press Enter to use defaults if unsure
-
----
-
-## 📦 Version Information
-
-| Version            | Description                                       | Status             |
-| ------------------ | ------------------------------------------------- | ------------------ |
-| `bypass-mdm-v2.sh` | Enhanced version with auto-detection & validation | ✅ **Recommended** |
-| `bypass-mdm.sh`    | Original version with hardcoded volume names      | ⚠️ Legacy          |
-
-### ❤️ Optional Contributions
-
-Many people have reached out asking how to say thank you for saving their Mac. **This is completely optional and not expected!** If you'd like to contribute, crypto donations are appreciated.
-
-People have forked this repository and put the script behind a pay-wall. I do not care at all. Once again, crypto contributions are not expected, but feel free if you want to.
-
-**Bitcoin (BTC):**
-
-```
-bc1qzguh4908r7wguz20ylzeggya9d38t6hega5ppf
-```
-
-**Monero (XMR):**
-
-```
-45RnFseY4gNZv58DvShz2KJEbx1EyaTtaMCDnU5th21KbRThWurjjK6iugEdq9wfc4Kbw3a7AAyqo6WnEmL1StAMJur8QJp
-```
-
-## ⚖️ Legal Disclaimer
-
-> **Important:** Although it's virtually impossible to detect that you've removed MDM (because it was never configured locally), be aware that your device's serial number will still appear in your organization's inventory system. This script prevents MDM from being configured locally, making the device unmanageable remotely.
->
-> **Use responsibly and at your own risk.** This tool is intended for personal devices and should not be used to circumvent legitimate organizational policies without proper authorization.
-
----
-
-## 📄 License
-
-This project is provided as-is for educational purposes. Use at your own discretion.
+Based on [assafdori/bypass-mdm](https://github.com/assafdori/bypass-mdm). [MIT license](LICENSE).
